@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>COVID-19 全球最新病例与死亡情况可视化</title>
+    <script
+      src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.9.0/d3.min.js"
+      integrity="sha384-OLBgp1GsljhM2TJ+sbHjaiH9txEUvgdDTAzHv2P24donTt6/529l+9Ua0vFImLlb"
+      crossorigin="anonymous"
+      referrerpolicy="no-referrer"
+    ></script>
+    <style>
+      :root {
+        color-scheme: light dark;
+        font-family: "Segoe UI", "Helvetica Neue", Arial, "Noto Sans", sans-serif;
+        background-color: #f7f7f7;
+        color: #111;
+      }
+
+      body {
+        margin: 0;
+        padding: 2rem 1.5rem 3rem;
+      }
+
+      h1 {
+        text-align: center;
+        margin-bottom: 1.5rem;
+      }
+
+      #charts {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 1.5rem;
+        justify-content: center;
+      }
+
+      .chart-container {
+        background: rgba(255, 255, 255, 0.92);
+        border-radius: 12px;
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08);
+        padding: 1rem 1.5rem 1.5rem;
+        flex: 1 1 520px;
+        max-width: 640px;
+        position: relative;
+      }
+
+      svg {
+        width: 100%;
+        height: auto;
+      }
+
+      .axis-label {
+        font-weight: 600;
+        fill: #333;
+      }
+
+      .point {
+        fill: #2680c2;
+        stroke: #ffffff;
+        stroke-width: 1px;
+        opacity: 0.7;
+        transition: transform 0.15s ease;
+      }
+
+      .point.dimmed {
+        opacity: 0.2;
+      }
+
+      .point.highlighted {
+        fill: #d43f3a;
+        stroke: #0b0b0b;
+        stroke-width: 2px;
+        opacity: 1;
+      }
+
+      .tooltip {
+        position: absolute;
+        pointer-events: none;
+        background: rgba(34, 34, 34, 0.9);
+        color: #ffffff;
+        padding: 0.6rem 0.75rem;
+        border-radius: 8px;
+        font-size: 0.9rem;
+        line-height: 1.4;
+        min-width: 180px;
+        box-shadow: 0 10px 24px rgba(0, 0, 0, 0.18);
+        transform: translate(-50%, -110%);
+        opacity: 0;
+        transition: opacity 0.1s ease;
+        z-index: 10;
+      }
+
+      .tooltip strong {
+        font-size: 1rem;
+      }
+
+      .loading,
+      .error-message {
+        text-align: center;
+        margin-top: 2rem;
+        font-size: 1.05rem;
+      }
+
+      @media (max-width: 900px) {
+        body {
+          padding: 1.5rem 1rem 3rem;
+        }
+
+        .chart-container {
+          flex-basis: 100%;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <h1>COVID-19 全球最新病例与死亡情况可视化</h1>
+    <p style="text-align: center; max-width: 960px; margin: 0 auto 2rem;">
+      数据来源：<a href="https://github.com/owid/covid-19-data" target="_blank" rel="noopener noreferrer">Our World in Data</a>。
+      每个散点代表某个国家/地区在最新一天的疫情更新数据，图表之间已实现联动交互。
+    </p>
+    <div id="status" class="loading">正在加载数据，请稍候…</div>
+    <div id="charts" hidden>
+      <div class="chart-container">
+        <h2>累计病例数 vs 累计死亡数</h2>
+        <svg id="total-chart" viewBox="0 0 640 520" role="img" aria-labelledby="title-total desc-total">
+          <title id="title-total">累计病例数与累计死亡数散点图</title>
+          <desc id="desc-total">展示每个国家/地区最新一天的累计病例数与累计死亡数关系，支持鼠标悬停查看详情。</desc>
+        </svg>
+      </div>
+      <div class="chart-container">
+        <h2>新增病例数 vs 新增死亡数</h2>
+        <svg id="new-chart" viewBox="0 0 640 520" role="img" aria-labelledby="title-new desc-new">
+          <title id="title-new">新增病例数与新增死亡数散点图</title>
+          <desc id="desc-new">展示每个国家/地区最新一天的新增病例数与新增死亡数关系，图表间已联动。</desc>
+        </svg>
+      </div>
+    </div>
+    <div id="tooltip" class="tooltip" aria-hidden="true"></div>
+    <script>
+      (function () {
+        const statusElement = document.getElementById("status");
+
+        if (!window.d3) {
+          if (statusElement) {
+            statusElement.className = "error-message";
+            statusElement.textContent =
+              "数据加载失败：D3.js 资源未能正确加载，请检查网络连接或重试。";
+          }
+          console.error("D3.js failed to load. Verify the CDN URL and integrity hash.");
+          return;
+        }
+
+        const d3 = window.d3;
+        const DATA_URL =
+          "https://raw.githubusercontent.com/owid/covid-19-data/master/public/data/jhu/full_data.csv";
+        const margin = { top: 40, right: 30, bottom: 70, left: 90 };
+        const width = 640;
+        const height = 520;
+        const plotWidth = width - margin.left - margin.right;
+        const plotHeight = height - margin.top - margin.bottom;
+        const defaultRadius = 5;
+        const highlightRadius = 9;
+        const dateFormatter = d3.timeFormat("%Y-%m-%d");
+        const numberFormatter = d3.format(",.0f");
+        const rateFormatter = d3.format(".2%");
+        const tooltip = d3.select("#tooltip");
+        const status = d3.select(statusElement);
+        const chartsWrapper = d3.select("#charts");
+
+        const sanitizeKey = (value) =>
+          value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "");
+
+        const highlightLocation = (key) => {
+          d3.selectAll(".point")
+            .classed("highlighted", false)
+            .classed("dimmed", false)
+            .attr("r", defaultRadius);
+
+          if (!key) {
+            return;
+          }
+
+          d3.selectAll(`.point:not([data-location='${key}'])`).classed("dimmed", true);
+
+          d3.selectAll(`.point[data-location='${key}']`)
+            .classed("highlighted", true)
+            .classed("dimmed", false)
+            .attr("r", highlightRadius)
+            .raise();
+        };
+
+        const resetHighlight = () => highlightLocation(null);
+
+        const showTooltip = (event, datum, chartType) => {
+          const fatalityRate = datum.total_cases
+            ? datum.total_deaths / datum.total_cases
+            : 0;
+
+          const metricsByChart = {
+            total: `累计病例数：${numberFormatter(datum.total_cases || 0)}<br />累计死亡数：${numberFormatter(
+              datum.total_deaths || 0
+            )}`,
+            new: `新增病例数：${numberFormatter(datum.new_cases || 0)}<br />新增死亡数：${numberFormatter(
+              datum.new_deaths || 0
+            )}`,
+          };
+
+          tooltip
+            .style("opacity", 1)
+            .attr("aria-hidden", "false")
+            .html(`
+              <strong>${datum.location}</strong><br />
+              日期：${dateFormatter(datum.date)}<br />
+              病死率：${rateFormatter(fatalityRate)}<br />
+              ${metricsByChart[chartType]}
+            `);
+          moveTooltip(event);
+        };
+
+        const hideTooltip = () => {
+          tooltip.style("opacity", 0).attr("aria-hidden", "true");
+        };
+
+        const moveTooltip = (event) => {
+          const [x, y] = d3.pointer(event, document.body);
+          tooltip.style("left", `${x}px`).style("top", `${y}px`);
+        };
+
+        const createScatterPlot = ({
+          svg,
+          data,
+          xAccessor,
+          yAccessor,
+          xLabel,
+          yLabel,
+          chartType,
+        }) => {
+          svg.selectAll("*").remove();
+
+          const chart = svg
+            .append("g")
+            .attr("transform", `translate(${margin.left},${margin.top})`);
+
+          const filteredData = data.filter(
+            (d) =>
+              Number.isFinite(xAccessor(d)) &&
+              Number.isFinite(yAccessor(d)) &&
+              (xAccessor(d) > 0 || yAccessor(d) > 0)
+          );
+
+          const xMax = d3.max(filteredData, xAccessor) || 1;
+          const yMax = d3.max(filteredData, yAccessor) || 1;
+
+          const xScale = d3
+            .scaleLinear()
+            .domain([0, xMax * 1.05])
+            .range([0, plotWidth])
+            .nice();
+
+          const yScale = d3
+            .scaleLinear()
+            .domain([0, yMax * 1.05])
+            .range([plotHeight, 0])
+            .nice();
+
+          chart
+            .append("g")
+            .attr("transform", `translate(0, ${plotHeight})`)
+            .call(d3.axisBottom(xScale).ticks(8, "~s"));
+
+          chart.append("g").call(d3.axisLeft(yScale).ticks(8, "~s"));
+
+          chart
+            .append("text")
+            .attr("class", "axis-label")
+            .attr("x", plotWidth / 2)
+            .attr("y", plotHeight + margin.bottom - 20)
+            .attr("text-anchor", "middle")
+            .text(xLabel);
+
+          chart
+            .append("text")
+            .attr("class", "axis-label")
+            .attr("x", -plotHeight / 2)
+            .attr("y", -margin.left + 20)
+            .attr("transform", "rotate(-90)")
+            .attr("text-anchor", "middle")
+            .text(yLabel);
+
+          chart
+            .append("g")
+            .attr("class", "grid grid-x")
+            .attr("transform", `translate(0, ${plotHeight})`)
+            .call(
+              d3
+                .axisBottom(xScale)
+                .ticks(8)
+                .tickSize(-plotHeight)
+                .tickFormat("")
+            )
+            .selectAll("line")
+            .attr("stroke", "rgba(0,0,0,0.08)");
+
+          chart
+            .append("g")
+            .attr("class", "grid grid-y")
+            .call(
+              d3.axisLeft(yScale).ticks(8).tickSize(-plotWidth).tickFormat("")
+            )
+            .selectAll("line")
+            .attr("stroke", "rgba(0,0,0,0.08)");
+
+          chart
+            .append("g")
+            .attr("class", "points")
+            .selectAll("circle")
+            .data(filteredData, (d) => d.location)
+            .join("circle")
+            .attr("class", "point")
+            .attr("data-location", (d) => d.locationKey)
+            .attr("cx", (d) => xScale(xAccessor(d)))
+            .attr("cy", (d) => yScale(yAccessor(d)))
+            .attr("r", defaultRadius)
+            .on("mouseover", function (event, d) {
+              highlightLocation(d.locationKey);
+              showTooltip(event, d, chartType);
+            })
+            .on("mousemove", moveTooltip)
+            .on("mouseout", function () {
+              resetHighlight();
+              hideTooltip();
+            });
+        };
+
+        d3.csv(DATA_URL, d3.autoType)
+          .then((rawData) => {
+            if (!rawData || rawData.length === 0) {
+              throw new Error("数据为空");
+            }
+
+            const grouped = d3.group(
+              rawData.filter((d) => d.location && d.location !== ""),
+              (d) => d.location
+            );
+
+            const latestByLocation = [];
+
+            for (const [location, records] of grouped.entries()) {
+              const latestRecord = records.reduce(
+                (latest, current) =>
+                  !latest || current.date > latest.date ? current : latest,
+                null
+              );
+
+              if (!latestRecord) continue;
+
+              const entry = {
+                ...latestRecord,
+                location,
+                locationKey: sanitizeKey(location),
+                caseFatalityRate:
+                  latestRecord.total_cases && latestRecord.total_cases > 0
+                    ? latestRecord.total_deaths / latestRecord.total_cases
+                    : 0,
+              };
+
+              latestByLocation.push(entry);
+            }
+
+            status.remove();
+            chartsWrapper.attr("hidden", null);
+
+            createScatterPlot({
+              svg: d3.select("#total-chart"),
+              data: latestByLocation,
+              xAccessor: (d) => d.total_cases,
+              yAccessor: (d) => d.total_deaths,
+              xLabel: "累计病例数 (人)",
+              yLabel: "累计死亡数 (人)",
+              chartType: "total",
+            });
+
+            createScatterPlot({
+              svg: d3.select("#new-chart"),
+              data: latestByLocation,
+              xAccessor: (d) => d.new_cases,
+              yAccessor: (d) => d.new_deaths,
+              xLabel: "新增病例数 (人)",
+              yLabel: "新增死亡数 (人)",
+              chartType: "new",
+            });
+          })
+          .catch((error) => {
+            console.error(error);
+            status
+              .attr("class", "error-message")
+              .text(`数据加载失败：${error.message}`);
+          });
+      })();
+    </script>
+  </body>
+</html>
